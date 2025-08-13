@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Word Finder + OCR + Dictionary (Cropped)</title>
+  <meta name="theme-color" content="#317EFB"/>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; margin: 0; padding: 1rem; background: #f4f4f4; }
+    header { background: #317EFB; color: white; padding: 1rem; text-align: center; }
+    main { max-width: 600px; margin: 0 auto; background: white; padding: 1rem; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+    input, select, button { width: 100%; padding: 0.5rem; margin: 0.5rem 0; font-size: 1rem; }
+    ul#results { list-style: none; padding-left: 0; }
+    ul#results li { padding: 0.3rem 0; border-bottom: 1px solid #ddd; cursor: pointer; }
+    #definitionBox { position: relative; margin-top: 1rem; padding: 1rem; background: #eef; border-radius: 6px; display: none; }
+    .blank-tile { color: green; font-weight: bold; }
+    .extra-tile { color: red; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Word Finder + OCR + Dictionary</h1>
+  </header>
+  <main>
+    <input type="file" accept="image/*" onchange="loadImage(event)">
+    <canvas id="canvas" style="display:none;"></canvas>
+
+    <p><strong>Full Screenshot Preview:</strong></p>
+    <img id="preview" width="100%" style="margin: 10px 0; display:none;">
+
+    <p><strong>Cropped OCR Area:</strong></p>
+    <img id="croppedPreview" width="100%" style="margin: 10px 0; display:none;">
+
+    <div id="rawOCR"></div>
+    <div id="rackDisplay"></div>
+
+    <input id="manualInput" placeholder="Enter 7 letters (use $ for blank, & is ignored)" maxlength="7">
+    <input id="extraLetter" placeholder="Extra letter(s)" maxlength="7">
+    <select id="position">
+      <option value="start">Extra letter at start</option>
+      <option value="end">Extra letter at end</option>
+      <option value="any">Extra letter anywhere</option>
+      <option value="specific">Extra letter at specific index</option>
+    </select>
+    <input id="specificIndex" type="number" min="1" max="8" placeholder="Letter pos (1–8)">
+    <button onclick="generate()">Find Words</button>
+    <ul id="results"></ul>
+    
+  </main>
+
+  <div id="definitionBox">
+    <button id="closeDef" style="float:right;background:none;border:none;font-size:1.2rem;cursor:pointer;">✖</button>
+    <div id="definitionContent"></div>
+  </div>
+
+  <style>
+  #definitionBox {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: #eef;
+    border-top: 2px solid #317EFB;
+    padding: 1rem;
+    display: none;
+    z-index: 1000;
+    max-height: 40vh;
+    overflow-y: auto;
+  }
+  </style>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@2.1.1/dist/tesseract.min.js"></script>
+  <script>
+    let wordlist = [];
+    fetch('wordlist.txt')
+      .then(res => res.text())
+      .then(text => {
+        wordlist = text.toUpperCase().split(/\\r?\\n/).map(w => w.trim()).filter(w => w);
+      });
+
+    const canvas = document.getElementById("canvas");
+    const preview = document.getElementById("preview");
+    const croppedPreview = document.getElementById("croppedPreview");
+    const rawOCR = document.getElementById("rawOCR");
+    const resultsList = document.getElementById("results");
+
+    function loadImage(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          preview.src = reader.result;
+          preview.style.display = "block";
+
+          const cropHeight = 240;
+          canvas.width = img.width;
+          canvas.height = cropHeight;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, img.height - cropHeight, img.width, cropHeight, 0, 0, img.width, cropHeight);
+
+          const cropped = canvas.toDataURL();
+          croppedPreview.src = cropped;
+          croppedPreview.style.display = "block";
+
+          processOCR(cropped);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function processOCR(imageData) {
+      rawOCR.textContent = "Processing OCR...";
+      Tesseract.recognize(imageData, 'eng')
+        .then(({ data: { text } }) => {
+          rawOCR.textContent = 'OCR Result: ' + text;
+          let lettersOnly = text.toUpperCase().replace(/[^A-Z$&]/g, '').replace(/&/g, '');
+          document.getElementById('manualInput').value = lettersOnly.slice(0, 7);
+        })
+        .catch(err => {
+          rawOCR.textContent = 'Error: ' + err;
+        });
+    }
+
+    function getAllValidWords(letters, extraLetter, position, specificIndex) {
+      const results = [];
+      const rack = {};
+      (letters.replace(/\\$/g, '') + extraLetter).split('').forEach(c => rack[c] = (rack[c] || 0) + 1);
+      const blanks = (letters.match(/\\$/g) || []).length;
+
+      for (const word of wordlist) {
+        if (word.length < 2 || word.length > 8) continue;
+        if (!word.includes(extraLetter)) continue;
+
+        if (position === 'start' && word[0] !== extraLetter) continue;
+        if (position === 'end' && word[word.length - 1] !== extraLetter) continue;
+        if (position === 'specific') {
+          const index = parseInt(specificIndex, 10) - 1;
+          if (isNaN(index) || index < 0 || index >= word.length || word[index] !== extraLetter) continue;
+        }
+
+        const temp = {};
+        let blanksLeft = blanks;
+        let valid = true;
+        let blankPositions = [];
+        let extraPositions = [];
+        for (let i = 0; i < word.length; i++) {
+          const c = word[i];
+          temp[c] = (temp[c] || 0) + 1;
+          if (c === extraLetter) {
+            extraPositions.push(i);
+          }
+          if (!rack[c] || temp[c] > rack[c]) {
+            if (blanksLeft > 0) {
+              blanksLeft--;
+              blankPositions.push(i);
+            } else {
+              valid = false;
+              break;
+            }
+          }
+        }
+        if (valid) results.push({ word, blankPositions, extraPositions });
+      }
+      return results;
+    }
+
+    function highlightTiles(word, blankPositions, extraPositions) {
+      let result = '';
+      for (let i = 0; i < word.length; i++) {
+        if (blankPositions.includes(i)) {
+          result += '<span class="blank-tile">' + word[i] + '</span>';
+        } else if (extraPositions.includes(i)) {
+          result += '<span class="extra-tile">' + word[i] + '</span>';
+        } else {
+          result += word[i];
+        }
+      }
+      return result;
+    }
+
+    // NEW: score blanks as 1 point
+    function getScore(word, blankPositions) {
+      const scores = {A:1,B:4,C:4,D:2,E:1,F:4,G:3,H:3,I:1,J:10,K:5,L:2,M:4,N:2,O:1,P:4,Q:10,R:1,S:1,T:1,U:2,V:5,W:4,X:8,Y:3,Z:10};
+      let total = 0;
+      for (let i = 0; i < word.length; i++) {
+        if (blankPositions.includes(i)) {
+          total += 1; // blanks are worth 1
+        } else {
+          total += (scores[word[i]] || 0);
+        }
+      }
+      return total;
+    }
+
+    function generate() {
+      const rawLetters = document.getElementById('manualInput')
+        .value.toUpperCase()
+        .replace(/[^A-Z$&]/g, '');
+
+      const letters = rawLetters.replace(/&/g, '');
+      const extraLetters = document.getElementById('extraLetter')
+        .value.toUpperCase()
+        .replace(/[^A-Z]/g, '');
+      const position = document.getElementById('position').value;
+      const specificIndex = document.getElementById('specificIndex').value;
+
+      if (rawLetters.length !== 7 || extraLetters.length < 1) {
+        alert('Enter exactly 7 base letters (use $ for blanks, & counts toward rack size but is ignored in search) and at least one extra letter.');
+        return;
+      }
+
+      let allResults = new Map();
+      for (const extraLetter of extraLetters) {
+        const words = getAllValidWords(letters, extraLetter, position, specificIndex);
+        words.forEach(obj => {
+          allResults.set(obj.word, { blankPositions: obj.blankPositions, extraPositions: obj.extraPositions });
+        });
+      }
+
+      const sorted = Array.from(allResults.keys()).sort((a, b) => {
+        const aData = allResults.get(a);
+        const bData = allResults.get(b);
+        const scoreDiff = getScore(b, bData.blankPositions) - getScore(a, aData.blankPositions);
+        return scoreDiff !== 0 ? scoreDiff : a.localeCompare(b);
+      });
+
+      resultsList.innerHTML = '';
+      sorted.forEach(word => {
+        const { blankPositions, extraPositions } = allResults.get(word);
+        const score = getScore(word, blankPositions);
+        const li = document.createElement('li');
+        li.innerHTML = '<strong>' + highlightTiles(word, blankPositions, extraPositions) + '</strong> (' + score + ' pts)';
+        li.onclick = () => fetchDefinition(word);
+        resultsList.appendChild(li);
+      });
+    }
+
+    function fetchDefinition(word) {
+      const definitionBox = document.getElementById('definitionBox');
+      const definitionContent = document.getElementById('definitionContent');
+      definitionBox.style.display = 'block';
+      definitionContent.textContent = 'Looking up definition...';
+      fetch('https://api.dictionaryapi.dev/api/v2/entries/en/' + word)
+        .then(res => res.json())
+        .then(data => {
+          if (Array.isArray(data) && data[0] && data[0].meanings && data[0].meanings.length) {
+            let defs = [];
+            data[0].meanings.forEach(m => {
+              m.definitions.forEach(d => defs.push(d.definition));
+            });
+            definitionContent.innerHTML = '<strong>' + word + '</strong><br>' + defs.slice(0, 3).join('<br>');
+          } else {
+            definitionContent.textContent = 'No definition found.';
+          }
+        })
+        .catch(() => {
+          definitionContent.textContent = 'Error fetching definition.';
+        });
+    }
+
+    document.getElementById('closeDef').onclick = function() {
+      document.getElementById('definitionBox').style.display = 'none';
+    };
+  </script>
+</body>
+</html>
